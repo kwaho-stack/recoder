@@ -6,7 +6,7 @@
   python run.py --only 1-5,8       해당 번호만 녹화
   python run.py --include-completed / --skip-completed
   python run.py --redo             이미 녹화한 차시도 다시 녹화
-  python run.py --probe            목록 인식 결과와 페이지 HTML 저장 (문제 확인용)
+  python run.py --probe            목록 인식 결과와 목록 창 구조 저장 (문제 확인용)
   python run.py --probe-player 3   3번 차시를 녹화 없이 열어 재생 창 구조 확인
 """
 from __future__ import annotations
@@ -103,40 +103,55 @@ def choose(lessons, progress, cfg, args) -> list:
     return targets
 
 
-def probe_player(br, cfg, lessons, number: int) -> None:
+def wait_for_list(cfg, console):
+    """평소 크롬에서 차시 목록 화면을 찾는다. 없으면 사용자가 띄울 때까지 기다린다."""
+    from recorder.chrome import find_list_window, launch_chrome
+
+    lw = find_list_window(cfg)
+    if lw:
+        return lw
+    launch_chrome(cfg)
+    while True:
+        print()
+        print("평소 쓰는 크롬 창에서 로그인하고, 녹화할 강좌의 차시 목록 화면(학습하기 버튼이 보이는 화면)을 띄운 뒤")
+        print("※ 크롬의 개발자 도구(F12)가 열려 있으면 닫아 주세요.")
+        input("이 창으로 돌아와 Enter 를 누르세요 (그만두려면 Ctrl+C) > ")
+        lw = find_list_window(cfg)
+        if lw:
+            return lw
+        print("학습하기 버튼이 보이는 크롬 창을 찾지 못했습니다.")
+
+
+def probe_list(lw) -> None:
+    path = ROOT / "probe" / "list_window.txt"
+    lw.dump(path)
+    print("목록 창 구조 저장:", path)
+
+
+def probe_player(lw, cfg, lessons, number: int) -> None:
     """녹화 없이 재생 창을 열어 구조를 확인하고 probe 폴더에 저장한다."""
-    from recorder.webplayer import START_JS, WebPlayer
+    from recorder.pipeline import open_player
 
     lesson = next((l for l in lessons if l.number == number), None)
     if not lesson:
         print(f"{number}번 차시가 없습니다.")
         return
-    lesson = br.locate(lesson) or lesson
-    print(f"\n'{lesson.full_title}' 을(를) 녹화 없이 엽니다.")
-    wp = WebPlayer(br, cfg.get("player", {}))
-    before = br.pages()
-    br.click(lesson)
-    page = wp.wait_open(before, br.list_url)
-    if page is None:
-        print("재생 창이 열리지 않았습니다.")
-        return
-    print("재생 창 주소:", page.url, "(같은 탭)" if wp.same_tab else "(새 창)")
+    print(f"\n'{lesson.full_title}' 을(를) 녹화 없이 엽니다. 마우스·키보드를 건드리지 마세요.")
+    player = open_player(lesson, lw, cfg)
     folder = ROOT / "probe"
-    folder.mkdir(exist_ok=True)
-    br.wait(3000)
-    texts = cfg.get("player", {}).get("start_button_texts") or ["시작"]
-    for i, frame in enumerate(page.frames):
-        try:
-            found = frame.evaluate(START_JS, texts)
-            vids = frame.evaluate("() => document.querySelectorAll('video').length")
-            (folder / f"player_frame{i}.html").write_text(f"<!-- {frame.url} -->\n{frame.content()}", encoding="utf-8")
-        except Exception as e:
-            print(f"  frame{i} {frame.url} 읽기 실패: {e}")
-            continue
-        print(f"  frame{i} {frame.url}\n     시작 버튼: {found}  / 영상 요소: {vids}개")
-    print("probe 폴더에 player_frame*.html 저장. 10초 뒤 창을 닫습니다.")
-    br.wait(10000)
-    wp.close(page)
+    time.sleep(3)
+    player.dump(folder / "player_1_opened.txt")
+    print("시작 버튼 찾는 중…")
+    found = player.click_start()
+    time.sleep(5)
+    player.dump(folder / "player_2_after_start.txt")
+    for i in range(6):
+        for text, buttons in player.dialogs():
+            print(f"  알림창: {text} / 버튼: {list(buttons)}")
+        time.sleep(5)
+    print(f"시작 버튼 {'누름' if found else '못 찾음'}. 구조 파일: {folder}")
+    print("재생 창을 닫습니다.")
+    player.close()
 
 
 def main() -> int:
@@ -149,7 +164,7 @@ def main() -> int:
     g.add_argument("--skip-completed", action="store_true", help="사이트 완료 차시 건너뛰기")
     ap.add_argument("--redo", action="store_true", help="이미 녹화한 차시도 다시")
     ap.add_argument("-y", "--yes", action="store_true", help="묻지 않고 바로 시작")
-    ap.add_argument("--probe", action="store_true", help="목록 인식 결과와 HTML 저장")
+    ap.add_argument("--probe", action="store_true", help="목록 창 구조를 probe 폴더에 저장")
     ap.add_argument("--probe-player", type=int, metavar="N", help="N번 차시를 녹화 없이 열어 재생 창 구조 확인")
     args = ap.parse_args()
 
@@ -158,60 +173,67 @@ def main() -> int:
     cfg = load_config(args.config)
 
     from recorder import winutil
-    from recorder.browser import Browser
     from recorder.capture import RecorderError, make_recorder
+    from recorder.chrome import PlaybackBlocked
     from recorder.pipeline import run_all
-    from recorder.webplayer import PlaybackBlocked
     from recorder.state import Progress
 
     winutil.set_dpi_aware()
+    console = winutil.console_window()       # 이 검은 창 (나중에 내리고 올리기용)
     out_dir = cfg.path(cfg.get("output_dir", "./recordings"))
     progress = Progress(out_dir / "progress.json")
 
-    with Browser(cfg) as br:
-        lessons = br.ensure_list()
-        log.info("차시 %d개 인식", len(lessons))
+    lw = wait_for_list(cfg, console)
+    print("\n주차를 하나씩 펼치며 차시 목록을 읽습니다. 끝날 때까지 마우스·키보드를 건드리지 마세요.")
+    lessons = lw.collect()
+    winutil.focus(console)
+    log.info("차시 %d개 인식", len(lessons))
+    if not lessons:
+        print("차시를 하나도 읽지 못했습니다. start.bat --probe 로 구조 파일을 만들어 보내 주세요.")
+        if args.probe:
+            probe_list(lw)
+        return 1
 
-        if args.list or args.probe:
-            print_lessons(lessons, progress)
-            if args.probe:
-                for l in lessons:
-                    print(f"[{l.number}] 버튼='{l.button}' 완료={l.completed}({l.how})\n     줄 글자: {l.row_text[:200]}")
-                for p in br.dump_html(ROOT / "probe"):
-                    print("HTML 저장:", p)
-            return 0
-        if args.probe_player:
-            probe_player(br, cfg, lessons, args.probe_player)
-            return 0
+    if args.list or args.probe:
+        print_lessons(lessons, progress)
+        if args.probe:
+            for l in lessons:
+                print(f"[{l.number}] 완료={l.completed}({l.how})  줄 글자: {l.row_text[:150]}")
+            probe_list(lw)
+        return 0
+    if args.probe_player:
+        probe_player(lw, cfg, lessons, args.probe_player)
+        winutil.focus(console)
+        return 0
 
-        targets = choose(lessons, progress, cfg, args)
-        if not targets:
-            print("녹화할 차시가 없습니다.")
-            return 0
+    targets = choose(lessons, progress, cfg, args)
+    if not targets:
+        print("녹화할 차시가 없습니다.")
+        return 0
 
-        rec = make_recorder(cfg.get("recorder", {}))
-        try:
-            rec.prepare()
-        except RecorderError as e:
-            log.error("%s", e)
-            return 1
+    rec = make_recorder(cfg.get("recorder", {}))
+    try:
+        rec.prepare()
+    except RecorderError as e:
+        log.error("%s", e)
+        return 1
 
-        winutil.keep_awake(True)
-        console = None
-        if cfg.get("minimize_console", True):
-            console = winutil.minimize_console()   # 녹화 화면에 명령 창이 가리지 않게
-        try:
-            result = run_all(targets, br, rec, cfg, progress)
-        except PlaybackBlocked as e:
-            log.error("재생이 차단되었습니다: %s", e)
-            log.error("녹화 프로그램 감지로 보입니다. 이 경우 자동 녹화를 진행할 수 없습니다.")
-            return 2
-        except KeyboardInterrupt:
-            log.warning("사용자가 중단했습니다. 다시 실행하면 남은 차시부터 이어서 합니다.")
-            return 130
-        finally:
-            winutil.keep_awake(False)
-            winutil.restore_window(console)
+    winutil.keep_awake(True)
+    if cfg.get("minimize_console", True):
+        winutil.minimize_window(console)     # 녹화 화면에 명령 창이 가리지 않게
+    try:
+        result = run_all(targets, lw, rec, cfg, progress)
+    except PlaybackBlocked as e:
+        log.error("플레이어가 재생을 거부했습니다: %s", e)
+        log.error("크롬 개발자 도구(F12)나 녹화·캡처 관련 확장 프로그램이 켜져 있지 않은지 확인해 주세요.")
+        log.error("플레이어의 보호 기능을 피해 가는 방법은 제공하지 않습니다.")
+        return 2
+    except KeyboardInterrupt:
+        log.warning("사용자가 중단했습니다. 다시 실행하면 남은 차시부터 이어서 합니다.")
+        return 130
+    finally:
+        winutil.keep_awake(False)
+        winutil.restore_window(console)
 
     log.info("━━━ 끝: 성공 %d개, 실패 %d개 ━━━", len(result["done"]), len(result["failed"]))
     for t in result["failed"]:

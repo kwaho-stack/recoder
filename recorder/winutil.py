@@ -103,13 +103,18 @@ def window_alive(hwnd: int) -> bool:
     return bool(win32gui.IsWindow(hwnd) and win32gui.IsWindowVisible(hwnd))
 
 
-def focus(hwnd: int) -> None:
+def focus(hwnd: int | None) -> None:
     """창을 맨 앞으로. (Alt 키를 살짝 눌러야 Windows 가 포커스 이동을 허락함)"""
+    if not hwnd:
+        return
     try:
         if win32gui.IsIconic(hwnd):
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-        win32api.keybd_event(win32con.VK_MENU, 0, 0, 0)
-        win32api.keybd_event(win32con.VK_MENU, 0, win32con.KEYEVENTF_KEYUP, 0)
+        if win32gui.GetForegroundWindow() == hwnd:
+            return
+        # Windows 는 '방금 입력을 보낸 프로그램'에만 창 전환을 허락하므로 움직임 0인 마우스 신호를 보냄
+        # (Alt 키를 쓰면 크롬 메뉴가 선택되어 F11/Enter 가 엉뚱하게 동작할 수 있음)
+        win32api.mouse_event(win32con.MOUSEEVENTF_MOVE, 0, 0, 0, 0)
         win32gui.SetForegroundWindow(hwnd)
     except Exception:
         pass
@@ -183,9 +188,8 @@ def park_cursor() -> None:
     mouse_move(w - 1, h - 1)
 
 
-def minimize_console() -> int | None:
-    """이 프로그램의 명령 창(검은 창)을 최소화하고 그 창 번호를 돌려준다.
-    Windows 11 의 '터미널' 창도 처리하려고, 방금 Enter 를 누른 맨 앞 창을 대상으로 한다."""
+def console_window() -> int | None:
+    """이 프로그램의 명령 창(검은 창). Windows 11 '터미널'도 처리하려고 시작 시점의 맨 앞 창을 쓴다."""
     hwnd = win32gui.GetForegroundWindow()
     try:
         _, pid = win32process.GetWindowThreadProcessId(hwnd)
@@ -193,12 +197,16 @@ def minimize_console() -> int | None:
             hwnd = 0
     except Exception:
         hwnd = 0
-    if not hwnd:
-        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+    return hwnd or ctypes.windll.kernel32.GetConsoleWindow() or None
+
+
+def minimize_window(hwnd: int | None) -> None:
     if hwnd:
-        win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
-        time.sleep(0.5)
-    return hwnd or None
+        try:
+            win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+            time.sleep(0.5)
+        except Exception:
+            pass
 
 
 def restore_window(hwnd: int | None) -> None:

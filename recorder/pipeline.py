@@ -6,65 +6,65 @@ import time
 from pathlib import Path
 
 from . import winutil
-from .browser import Browser, Lesson
+from .chrome import Lesson, LessonError, ListWindow, PlaybackBlocked, PlayerWindow, chrome_windows
 from .files import move_recording
-from .webplayer import PlaybackBlocked, WebPlayer
 from .state import Progress
 
 log = logging.getLogger(__name__)
 
-
-class LessonError(Exception):
-    pass
+__all__ = ["record_lesson", "run_all", "open_player", "LessonError", "PlaybackBlocked"]
 
 
-def record_lesson(lesson: Lesson, br: Browser, wp: WebPlayer, rec, cfg) -> tuple[Path, str]:
+def open_player(target: Lesson, lw: ListWindow, cfg) -> PlayerWindow:
+    """[학습하기]를 눌러 새로 뜬 재생 창을 돌려준다. 안 뜨면 방법을 바꿔 다시 누른다."""
+    lcfg, pcfg = cfg.get("lessons", {}), cfg.get("player", {})
+    methods = lcfg.get("click_methods") or ["mouse", "invoke"]
+    delay = float(lcfg.get("click_delay_sec", 2))
+    for n, method in enumerate(methods, 1):
+        lw.go_back_to_list()
+        lesson = lw.locate(target)
+        if lesson is None:
+            raise LessonError("목록에서 차시를 찾지 못했습니다")
+        time.sleep(delay * n)
+        before = {w.hwnd for w in chrome_windows()}
+        log.info("'%s' 클릭 (방법: %s)", lesson.button, method)
+        lw.click(lesson.ref, method)
+        deadline = time.time() + float(pcfg.get("appear_timeout_sec", 20))
+        while time.time() < deadline:
+            time.sleep(1)
+            new = [w for w in chrome_windows() if w.hwnd not in before and w.hwnd != lw.hwnd]
+            if new:
+                w = max(new, key=lambda x: x.area)
+                log.info("재생 창 열림: %s", w.title)
+                time.sleep(2)
+                return PlayerWindow(w.hwnd, pcfg)
+        log.warning("재생 창이 열리지 않았습니다 → 다른 방법으로 다시 누릅니다")
+    raise LessonError("학습하기를 눌러도 재생 창이 열리지 않았습니다")
+
+
+def record_lesson(target: Lesson, lw: ListWindow, rec, cfg) -> tuple[Path, str]:
     pcfg, rcfg = cfg.get("player", {}), cfg.get("recorder", {})
-    before = br.pages()
-    br.take_events()  # 이전 알림 기록 비우기
+    player = None
     recording = False
     ok = False
-    page = None
     try:
-        if rcfg.get("start_before_click", False):
-            rec.start()
-            recording = True
+        player = open_player(target, lw, cfg)
+        player.document(timeout=15)
+        player.handle_dialogs()        # 열리자마자 뜨는 알림 (이어보기 등)
+        player.check_blocked()
 
-        methods = cfg.get("lessons", {}).get("click_methods") or ["normal", "js", "mouse"]
-        page = None
-        for n, method in enumerate(methods):
-            if n:
-                # 앞의 방법이 실패 → 목록으로 돌아가 같은 차시를 다시 찾는다
-                br.close_new_pages(before)
-                lesson = br.locate(lesson) or lesson
-                before = br.pages()
-            log.info("'%s' 클릭 (방법: %s)", lesson.button, method)
-            br.click(lesson, method, attempt=n + 1)
-            page = wp.wait_open(before, br.list_url)
-            if page is None:
-                log.warning("재생 창이 열리지 않았습니다")
-                continue
-            if not wp.same_tab or wp.is_player(page):
-                break
-            log.warning("재생 화면이 아닌 페이지로 이동했습니다: %s → 다른 방법으로 다시 누릅니다", page.url)
-            page = None
-        if page is None:
-            raise LessonError("학습하기를 눌러도 재생 창이 열리지 않았습니다. logs 폴더의 로그를 보내 주세요.")
-
-        wp.make_fullscreen(page)      # 기본: F11 전체화면
+        player.fullscreen()            # F11
         winutil.park_cursor()
 
-        if not recording:
-            rec.start()
-            recording = True
+        rec.start()
+        recording = True
 
-        wp.click_start(page)          # [시작] 버튼
-        winutil.park_cursor()
-
-        outcome = wp.wait_finish(page, float(pcfg.get("max_minutes_per_lesson", 240)) * 60)
+        player.click_start()           # [시작]
+        expected = target.total * 60 if target.total else None
+        outcome = player.wait_finish(float(pcfg.get("max_minutes_per_lesson", 240)) * 60, expected)
         log.info("차시 종료 감지: %s", {"end": "완료 알림", "closed": "재생 창 닫힘",
-                                    "ended": "영상 끝", "timeout": "최대 시간 초과"}.get(outcome, outcome))
-        br.wait(int(float(rcfg.get("tail_sec", 2)) * 1000))
+                                    "time": "예상 시간 경과", "timeout": "최대 시간 초과"}.get(outcome, outcome))
+        time.sleep(float(rcfg.get("tail_sec", 2)))
         path = rec.stop()
         recording = False
         ok = True
@@ -74,12 +74,12 @@ def record_lesson(lesson: Lesson, br: Browser, wp: WebPlayer, rec, cfg) -> tuple
             path = rec.abort()
             if path and path.exists() and not ok:
                 log.info("중단된 녹화 파일: %s", path)
-        wp.close(page)
-        br.close_new_pages(before)
+        if player is not None:
+            player.close()
+        winutil.focus(lw.hwnd)
 
 
-def run_all(targets: list[Lesson], br: Browser, rec, cfg, progress: Progress) -> dict:
-    wp = WebPlayer(br, cfg.get("player", {}))
+def run_all(targets: list[Lesson], lw: ListWindow, rec, cfg, progress: Progress) -> dict:
     out_dir = cfg.path(cfg.get("output_dir", "./recordings"))
     gap = float(cfg.get("between_lessons_sec", 5))
     result = {"done": [], "failed": []}
@@ -87,21 +87,9 @@ def run_all(targets: list[Lesson], br: Browser, rec, cfg, progress: Progress) ->
     for i, target in enumerate(targets, 1):
         name = target.full_title
         log.info("━━━ [%d/%d] %03d. %s ━━━", i, len(targets), target.number, name)
-        attempt = 0
-        while True:
-            attempt += 1
-            # 목록을 새로 열고 해당 주차를 펼쳐서 같은 차시를 다시 찾는다
-            lesson = br.locate(target)
-            if lesson is None:
-                log.error("목록에서 '%s' 차시를 찾지 못했습니다", name)
-                if attempt >= 2:
-                    result["failed"].append(name)
-                    progress.mark(target.key, "failed", reason="목록에서 찾지 못함")
-                    break
-                time.sleep(5)
-                continue
+        for attempt in (1, 2):
             try:
-                path, outcome = record_lesson(lesson, br, wp, rec, cfg)
+                path, outcome = record_lesson(target, lw, rec, cfg)
                 dst = move_recording(path, out_dir, target.number, name)
                 progress.mark(target.key, "done", file=str(dst), outcome=outcome)
                 log.info("저장: %s", dst)
@@ -111,11 +99,11 @@ def run_all(targets: list[Lesson], br: Browser, rec, cfg, progress: Progress) ->
                 raise
             except Exception as e:
                 log.error("실패 (%d번째 시도): %s", attempt, e)
-                if attempt >= 2:
+                if attempt == 2:
                     progress.mark(target.key, "failed", reason=str(e)[:300])
                     result["failed"].append(name)
-                    break
-                time.sleep(5)
+                else:
+                    time.sleep(5)
         if i < len(targets):
             time.sleep(gap)
     return result
