@@ -99,6 +99,19 @@ def list_windows() -> list[Win]:
     return out
 
 
+AUTOMATION_MARKS = ("--remote-debugging-port", "--remote-debugging-pipe", "--enable-automation",
+                    "--headless", "ms-playwright", "chrome-profile")
+
+
+def automation_marks(pid: int) -> list[str]:
+    """이 크롬이 자동화(개발자 도구 연결) 모드로 켜졌는지 실행 옵션에서 확인."""
+    try:
+        cmd = " ".join(psutil.Process(pid).cmdline()).lower()
+    except Exception:
+        return []
+    return [m for m in AUTOMATION_MARKS if m in cmd]
+
+
 def window_alive(hwnd: int) -> bool:
     return bool(win32gui.IsWindow(hwnd) and win32gui.IsWindowVisible(hwnd))
 

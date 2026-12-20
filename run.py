@@ -20,6 +20,9 @@ from datetime import datetime
 from recorder.config import ROOT, load_config
 
 
+VERSION = "2026.12-macro"
+
+
 def setup_logging() -> None:
     logs = ROOT / "logs"
     logs.mkdir(exist_ok=True)
@@ -170,6 +173,7 @@ def main() -> int:
 
     setup_logging()
     log = logging.getLogger("main")
+    log.info("녹화기 버전: %s (평소 크롬 + 실제 마우스 클릭 방식)", VERSION)
     cfg = load_config(args.config)
 
     from recorder import winutil

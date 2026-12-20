@@ -410,10 +410,16 @@ def find_list_window(cfg: dict) -> ListWindow | None:
     hint = cfg.get("chrome", {}).get("list_title_hint", "학습방")
     wins = chrome_windows()
     wins.sort(key=lambda w: 0 if hint and hint in w.title else 1)   # 제목 힌트 우선, 그다음 화면 순서
+    from . import winutil
     for w in wins:
+        marks = winutil.automation_marks(w.pid)
+        if marks:
+            log.warning("자동화 모드로 켜진 크롬 창은 쓰지 않습니다: %s (%s)", w.title, ", ".join(marks))
+            log.warning("  → 이 크롬 창을 모두 닫고, 평소처럼 연 크롬에서 다시 시작하세요.")
+            continue
         lw = ListWindow(w.hwnd, cfg)
         if lw.looks_like_list():
-            log.info("목록 창: %s", w.title)
+            log.info("목록 창: %s (평소 크롬, 자동화 옵션 없음)", w.title)
             return lw
     return None
 
