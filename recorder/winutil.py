@@ -196,9 +196,11 @@ def mouse_drag(x1: int, y1: int, x2: int, y2: int, steps: int = 20) -> None:
 
 
 def park_cursor() -> None:
-    """녹화에 마우스가 보이지 않게 화면 오른쪽 아래 구석으로."""
+    """마우스를 화면 오른쪽 끝 가운데로 치운다.
+    아래쪽은 플레이어 재생바, 위쪽 가운데는 크롬 '전체화면 종료' 버튼이 뜨는 자리라 피한다.
+    마우스가 재생바 위에 있지 않으면 재생바는 몇 초 뒤 저절로 숨는다."""
     w, h = screen_size()
-    mouse_move(w - 1, h - 1)
+    mouse_move(w - 1, h // 2)
 
 
 def console_window() -> int | None:
