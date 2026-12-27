@@ -105,5 +105,12 @@ def run_all(targets: list[Lesson], lw: ListWindow, rec, cfg, progress: Progress)
                 else:
                     time.sleep(5)
         if i < len(targets):
+            between = getattr(rec, "between", None)
+            if between:
+                try:
+                    between()
+                except Exception as e:
+                    log.error("OBS 재시작 실패: %s — 다시 연결을 시도합니다.", e)
+                    rec.prepare()
             time.sleep(gap)
     return result

@@ -90,6 +90,8 @@ recorder:
     password: ""
     # OBS 가 꺼져 있으면 이 경로로 자동 실행 (비우면 자동 실행 안 함)
     launch_path: C:\Program Files\obs-studio\bin\64bit\obs64.exe
+    # 차시마다 OBS 를 껐다 켬. 뒤 차시로 갈수록 소리가 밀리는 현상(OBS 오디오 버퍼 누적) 방지
+    restart_each_lesson: true
   snipping:
     # 캡처 도구가 녹화를 자동 저장하는 폴더 (비우면 %USERPROFILE%\Videos\Screen Recordings)
     save_dir: ""

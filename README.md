@@ -79,6 +79,7 @@
 | `player.end_margin_sec` | `180` | 완료 알림을 못 읽으면 차시 시간 + 3분 뒤 Enter(=확인)로 마무리 |
 | `player.dialogs` | | 알림창 규칙 (완료 → 확인 후 녹화 끝, 이어보기 → 취소 = 처음부터) |
 | `minimize_console` | `true` | 녹화 중 검은 창 자동으로 내리기 |
+| `recorder.obs.restart_each_lesson` | `true` | 차시마다 OBS 를 껐다 켜기 (뒤 차시로 갈수록 소리가 밀리는 현상 방지). `launch_path` 가 맞아야 동작 |
 
 ## 차시 종료 판단
 
@@ -95,6 +96,7 @@
 | 목록 창을 못 찾음 / 차시를 못 읽음 | 크롬에 차시 목록 화면을 띄운 뒤 다시 실행. 계속 안 되면 `start.bat --probe` 후 `probe\list_window.txt` 를 보내 주세요 |
 | 재생 창이 안 열리거나 시작 버튼을 못 누름 | `start.bat --probe-player 번호` 실행 후 `probe` 폴더의 파일을 보내 주세요 |
 | "OBS 에 연결하지 못했습니다" | OBS 켜기 + `도구 → WebSocket 서버 설정` 확인 |
+| 뒤 차시로 갈수록 소리가 밀림 | OBS 가 켜져 있는 동안 소리 지연이 쌓이는 현상입니다. `restart_each_lesson: true` (기본값)면 차시마다 OBS 를 다시 켭니다. 소리 소스의 "장치 타임스탬프 사용"을 끄면 더 줄어듭니다 |
 
 ## 주의
 

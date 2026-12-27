@@ -34,36 +34,64 @@ class ObsRecorder:
             timeout=10,
         )
 
+    def _exe(self) -> str:
+        exe = self.cfg.get("launch_path") or ""
+        return exe if exe and Path(exe).exists() else ""
+
+    def _launch_and_connect(self, exe: str) -> None:
+        log.info("OBS 실행: %s", exe)
+        subprocess.Popen([exe, "--minimize-to-tray", "--disable-shutdown-check"],
+                         cwd=str(Path(exe).parent))
+        deadline = time.time() + 40
+        while True:
+            time.sleep(3)
+            try:
+                self.cl = self._connect()
+                return
+            except Exception as e:
+                if time.time() > deadline:
+                    raise RecorderError(
+                        "OBS 를 실행했지만 연결되지 않습니다. "
+                        "[도구 → WebSocket 서버 설정]에서 서버 사용을 켜 주세요."
+                    ) from e
+
     def prepare(self) -> None:
         try:
             self.cl = self._connect()
         except Exception as first:
-            exe = self.cfg.get("launch_path") or ""
-            if not exe or not Path(exe).exists():
+            exe = self._exe()
+            if not exe:
                 raise RecorderError(
                     f"OBS 에 연결하지 못했습니다 ({first}).\n"
                     "OBS 를 켜고 [도구 → WebSocket 서버 설정]에서 서버 사용을 켰는지, "
                     "포트/비밀번호가 config.yaml 과 같은지 확인하세요."
                 ) from first
-            log.info("OBS 실행: %s", exe)
-            subprocess.Popen([exe, "--minimize-to-tray", "--disable-shutdown-check"],
-                             cwd=str(Path(exe).parent))
-            deadline = time.time() + 40
-            while True:
-                time.sleep(3)
-                try:
-                    self.cl = self._connect()
-                    break
-                except Exception as e:
-                    if time.time() > deadline:
-                        raise RecorderError(
-                            "OBS 를 실행했지만 연결되지 않습니다. "
-                            "[도구 → WebSocket 서버 설정]에서 서버 사용을 켜 주세요."
-                        ) from e
+            self._launch_and_connect(exe)
         ver = self.cl.get_version()
         log.info("OBS 연결됨 (OBS %s, websocket %s)", ver.obs_version, ver.obs_web_socket_version)
         if self.cl.get_record_status().output_active:
             raise RecorderError("OBS 가 이미 녹화 중입니다. OBS 녹화를 먼저 멈춰 주세요.")
+
+    def between(self) -> None:
+        """차시 사이에 OBS 를 껐다 켠다.
+        OBS 는 소리 타이밍이 어긋나면 소리 지연(오디오 버퍼)을 늘리고, OBS 를 끌 때까지 줄이지 않는다.
+        그래서 한 번 켠 채로 여러 차시를 녹화하면 뒤 차시로 갈수록 소리가 밀린다."""
+        if not self.cfg.get("restart_each_lesson", True):
+            return
+        exe = self._exe()
+        if not exe:
+            log.warning("OBS 실행 경로(launch_path)가 없어 OBS 재시작을 건너뜁니다.")
+            return
+        log.info("소리 밀림 방지를 위해 OBS 재시작")
+        try:
+            self.cl.disconnect()
+        except Exception:
+            pass
+        self.cl = None
+        _quit_obs()
+        self._launch_and_connect(exe)
+        if self.cl.get_record_status().output_active:
+            raise RecorderError("다시 켠 OBS 가 이미 녹화 중입니다.")
 
     def start(self) -> None:
         self.cl.start_record()
@@ -87,6 +115,51 @@ class ObsRecorder:
         except Exception as e:
             log.warning("녹화 중지 실패: %s", e)
             return None
+
+
+def _obs_pids() -> list[int]:
+    import psutil
+    out = []
+    for p in psutil.process_iter(["name"]):
+        if (p.info.get("name") or "").lower() == "obs64.exe":
+            out.append(p.pid)
+    return out
+
+
+def _quit_obs(timeout: float = 25) -> None:
+    """OBS 를 정상 종료(창 닫기)하고, 안 꺼지면 강제 종료."""
+    import psutil
+    import win32con
+    import win32gui
+    import win32process
+
+    pids = set(_obs_pids())
+    if not pids:
+        return
+
+    def cb(hwnd, _):
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if pid in pids and win32gui.GetWindowText(hwnd).startswith("OBS"):
+                win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+        except Exception:
+            pass
+        return True
+
+    win32gui.EnumWindows(cb, None)   # 트레이에 숨은 창도 포함
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not any(psutil.pid_exists(p) for p in pids):
+            time.sleep(2)
+            return
+        time.sleep(1)
+    log.warning("OBS 가 정상 종료되지 않아 강제 종료합니다.")
+    for pid in pids:
+        try:
+            psutil.Process(pid).kill()
+        except Exception:
+            pass
+    time.sleep(3)
 
 
 # ─────────────────────────────────────────────────────────────
