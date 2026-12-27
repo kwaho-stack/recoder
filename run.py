@@ -87,15 +87,39 @@ def choose(lessons, progress, cfg, args) -> list:
             if ans:
                 only = parse_range(ans, len(lessons))
 
-    targets = []
+    if only is not None:
+        missing = sorted(n for n in only if not 1 <= n <= len(lessons))
+        if missing:
+            print(f"\n목록에 없는 번호라 뺐습니다: {', '.join(map(str, missing))} (번호는 1~{len(lessons)})")
+
+    targets, site_done, recorded = [], [], []
     for l in lessons:
         if only is not None and l.number not in only:
             continue
         if skip_completed and l.completed:
+            site_done.append(l)
             continue
         if not args.redo and progress.is_done(l.key):
+            recorded.append(l)
             continue
         targets.append(l)
+
+    if site_done:
+        print(f"\n사이트에서 '완료'라 건너뛴 차시 {len(site_done)}개: "
+              + ", ".join(str(l.number) for l in site_done))
+        print("  → 이것도 녹화하려면 처음 질문에서 y 를 누르세요.")
+    if recorded:
+        print(f"\n이 프로그램으로 이미 녹화한 차시 {len(recorded)}개: "
+              + ", ".join(str(l.number) for l in recorded))
+        redo = False
+        if ask:
+            redo = input("  다시 녹화할까요? (y = 다시 녹화 / Enter = 건너뜀) > ").strip().lower() in ("y", "ㅛ", "yes")
+        else:
+            print("  → 다시 녹화하려면 --redo 를 붙여 실행하세요.")
+        if redo:
+            for l in recorded:
+                progress.forget(l.key)
+            targets = sorted(targets + recorded, key=lambda l: l.number)
 
     print(f"\n녹화 대상 {len(targets)}개 (완료 차시 {'건너뜀' if skip_completed else '포함'})")
     for l in targets:
